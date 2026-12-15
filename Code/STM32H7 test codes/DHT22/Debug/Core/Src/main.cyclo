@@ -1,0 +1,9 @@
+../Core/Src/main.c:62:13:delay_us	2
+../Core/Src/main.c:69:16:wait_pin	3
+../Core/Src/main.c:79:12:DHT22_Read	12
+../Core/Src/main.c:119:5:main	1
+../Core/Src/main.c:170:6:SystemClock_Config	4
+../Core/Src/main.c:221:13:MX_TIM5_Init	4
+../Core/Src/main.c:266:13:MX_GPIO_Init	1
+../Core/Src/main.c:297:6:MPU_Config	1
+../Core/Src/main.c:328:6:Error_Handler	1
