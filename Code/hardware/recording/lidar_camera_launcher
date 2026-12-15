@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+DURATION="${1:-120}"
+TOOLS="$HOME/oreva_data/tools"
+DRIVER_PID=""
+CLEANING=0
+
+if ! [[ "$DURATION" =~ ^[0-9]+$ ]] || (( DURATION < 1 )); then
+    echo "Usage: $0 DURATION_SECONDS"
+    exit 1
+fi
+
+set +u
+source /opt/ros/jazzy/setup.bash
+source "$HOME/oreva_ws/install/setup.bash"
+set -u
+
+stop_driver() {
+    local pid="$DRIVER_PID"
+    [[ -n "$pid" ]] || return 0
+
+    echo "Stopping YDLIDAR driver..."
+    kill -INT -- "-$pid" 2>/dev/null || true
+
+    for ((i=0; i<10; i++)); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            break
+        fi
+        sleep 1
+    done
+
+    kill -TERM -- "-$pid" 2>/dev/null || true
+    sleep 1
+    kill -KILL -- "-$pid" 2>/dev/null || true
+
+    wait "$pid" 2>/dev/null || true
+    DRIVER_PID=""
+    echo "YDLIDAR driver stopped."
+}
+
+cleanup() {
+    local status=$?
+    (( CLEANING )) && return
+    CLEANING=1
+    trap - EXIT INT TERM
+
+    stop_driver
+    exit "$status"
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+echo "Starting YDLIDAR driver..."
+
+setsid ros2 launch ydlidar_ros2_driver ydlidar_launch.py &
+DRIVER_PID=$!
+
+echo "Waiting for /scan..."
+
+READY=0
+for ((i=0; i<30; i++)); do
+    if ! kill -0 "$DRIVER_PID" 2>/dev/null; then
+        echo "ERROR: YDLIDAR driver exited."
+        exit 1
+    fi
+
+    TOPIC_INFO=$(timeout 5s ros2 topic info /scan 2>/dev/null || true)
+
+    if [[ "$TOPIC_INFO" == *"Publisher count: 1"* ]]; then
+        READY=1
+        break
+    fi
+
+    sleep 1
+done
+
+if (( READY == 0 )); then
+    echo "ERROR: LiDAR topic was not available within 30 seconds."
+    exit 1
+fi
+
+echo "LiDAR is ready."
+echo "Starting synchronized camera + LiDAR recording..."
+
+"$TOOLS/start_synced_recording.sh" "$DURATION"

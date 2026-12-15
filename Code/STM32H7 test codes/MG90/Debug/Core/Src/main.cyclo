@@ -1,7 +1,0 @@
-../Core/Src/main.c:64:13:Servo_SetAngle	2
-../Core/Src/main.c:76:5:main	2
-../Core/Src/main.c:133:6:SystemClock_Config	4
-../Core/Src/main.c:184:13:MX_TIM2_Init	6
-../Core/Src/main.c:243:13:MX_GPIO_Init	1
-../Core/Src/main.c:263:6:MPU_Config	1
-../Core/Src/main.c:294:6:Error_Handler	1

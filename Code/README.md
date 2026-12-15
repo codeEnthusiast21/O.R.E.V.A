@@ -1,318 +1,182 @@
-# OREVA LiDAR Core
+# OREVA Software
 
-Hardware-independent YDLIDAR X2 packet decoding and scan assembly for OREVA.
-This is the first software module in the repository. It validates the
-receive-side data path before any ROS 2 node or mapping code is introduced.
+This directory contains the software components developed for the O.R.E.V.A rover, including LiDAR processing, hardware data acquisition, timestamp synchronization and offline camera video generation.
 
-## Scope
-
-This module currently provides:
-
-- Incremental framing of an X2 serial byte stream.
-- X2 packet validation, checksum verification, and resynchronisation.
-- Decoding of 2-byte X2 samples into angle and distance points.
-- Scan assembly across packets using start-of-revolution packets, with a
-  conservative angle-wrap fallback.
-- Explicit scan end reasons and completeness metadata.
-- Bounded-memory safeguards for malformed or missing revolution boundaries.
-- ROS 2-ready `sensor_msgs/LaserScan` geometry (uniform angular grid, `inf`
-  for no return) without importing ROS.
-
-It intentionally does **not** yet provide:
-
-- Distance-range filtering or scan-usability decisions.
-- Sensor-health monitoring or fault reporting.
-- Timestamped scan logs, replay, or raw capture files.
-- Serial-port integration.
-- A command-line interface.
-- A ROS 2 node, launch files, TF integration, SLAM, or navigation. This module
-  only provides the ROS-free `LaserScan` geometry that such a node will publish.
-- Hardware validation of any kind.
-
-## Protocol basis
-
-The implementation follows the **YDLIDAR X2 Development Manual
-(DOC#:01.13.000101)** and the official **YDLIDAR SDK communication protocol**
-documentation. The X2 packet layout is:
+## Directory Structure
 
 ```text
-PH(2) | CT(1) | LSN(1) | FSA(2) | LSA(2) | CS(2) | S1(2) ... Sn(2)
+Code/
+├── hardware/
+│   ├── camera/
+│   │   └── camera_recorder.cpp
+│   └── recording/
+│       ├── lidar_camera_launcher
+│       ├── start_synced_recording.sh
+│       ├── clock_mapper.py
+│       ├── lidar_duration_monitor.py
+│       └── sync_dataset.py
+├── tools/
+│   └── compile_video.py
+├── .gitignore
+└── README.md
 ```
 
-- `PH` is `0x55AA` in little-endian form, transmitted as `AA 55`.
-- `CT` bit 0 marks the first packet of a revolution.
-- For a start packet, `CT >> 1 / 10` reports the previous frame's scan
-  frequency.
-- `LSN` is the number of 2-byte samples.
-- `FSA` and `LSA` encode angles as `(raw >> 1) / 64` degrees.
-- `CS` is the XOR of `PH`, `FSA`, every 16-bit sample, `(LSN << 8 | CT)`, and
-  `LSA`.
-- Distance is `raw / 4` millimetres, retained as `raw / 4000` metres.
+## 1. Hardware Platform
 
-The X2 uses 2-byte samples without an intensity field. Firmware variants that
-use a different sample width must be treated as a separate profile; this
-decoder will reject them rather than silently misinterpreting the bytes.
+| Component | Configuration |
+|---|---|
+| Main computer | Raspberry Pi 5 |
+| OS | Ubuntu 24.04 |
+| ROS distribution | ROS 2 Jazzy |
+| LiDAR | YDLIDAR X2 |
+| LiDAR serial device | `/dev/ttyUSB0` |
+| LiDAR topic | `/scan` |
+| LiDAR frame | `laser_frame` |
+| Camera | Waveshare IMX335 USB Camera (C) |
+| Camera device | `/dev/video0` |
+| Camera capture format | MJPG |
+| Camera resolution | 2592 × 1944 |
+| Configured camera frame rate | 30 FPS |
 
-References:
+The LiDAR driver and ROS 2 environment are installed natively on the Raspberry Pi 5.
 
-- [YDLIDAR X2 Development Manual](https://static.generation-robots.com/media/manuel-developpement-ylidar-x2.pdf)
-- [YDLIDAR SDK communication protocol](https://github.com/YDLIDAR/YDLidar-SDK/blob/master/doc/YDLidar-SDK-Communication-Protocol.md)
+## 2. Camera Acquisition
 
-## Installation
+### `hardware/camera/camera_recorder.cpp`
 
-Python 3.10 or newer is required. There are no runtime dependencies.
+A custom C++ recorder using the Linux Video4Linux2 (V4L2) interface.
 
-```bash
-cd Code
-python3 -m venv .venv
-.venv/bin/pip install -e .
+Responsibilities:
+
+- Access the USB camera.
+- Configure and acquire camera frames.
+- Save frames as numbered JPEG images.
+- Capture V4L2 buffer timestamps.
+- Generate a CSV manifest for recorded frames.
+- Preserve monotonic timestamps for synchronization.
+
+The recorder uses camera buffer timestamps rather than filesystem modification times.
+
+The configured camera mode is 2592 × 1944 MJPG at 30 FPS. Actual acquisition rate depends on the recording environment.
+
+## 3. LiDAR and Camera Recording
+
+### `hardware/recording/lidar_camera_launcher`
+
+Coordinates the LiDAR and camera recording processes.
+
+### `hardware/recording/start_synced_recording.sh`
+
+Entry point for the synchronized recording workflow.
+
+The recording pipeline is designed to:
+
+1. Create a timestamped recording session.
+2. Prepare separate storage for camera, LiDAR, timestamps and logs.
+3. Start the required sensor acquisition processes.
+4. Record LiDAR data using ROS 2 bag recording.
+5. Record camera frames and their timestamps.
+6. Monitor recording duration.
+7. Shut down the processes in a controlled order.
+
+### `hardware/recording/lidar_duration_monitor.py`
+
+Monitors the LiDAR recording duration and supports recording-session validation.
+
+## 4. Timestamp Mapping
+
+### `hardware/recording/clock_mapper.py`
+
+The camera recorder uses monotonic timestamps, while ROS messages and other system processes may use realtime timestamps.
+
+The clock mapper samples the relationship between the monotonic and realtime clocks.
+
+This allows timestamps from different clock domains to be related during offline processing.
+
+The mapping is host-clock based. It does not represent a hardware-triggered synchronization mechanism.
+
+## 5. LiDAR-Camera Synchronization
+
+### `hardware/recording/sync_dataset.py`
+
+Processes a completed recording session and generates synchronization indexes.
+
+The synchronization workflow is LiDAR-first:
+
+- Preserves every recorded LiDAR scan in the LiDAR index.
+- Uses timestamp mapping to relate camera and LiDAR clock domains.
+- Associates camera frames with LiDAR scans within a configurable tolerance.
+- Generates CSV files for offline analysis.
+- Produces a synchronization report.
+
+### Synchronization outputs
+
+| File | Purpose |
+|---|---|
+| `lidar_index.csv` | Index of recorded LiDAR scans |
+| `camera_matches.csv` | Camera-to-LiDAR timestamp associations |
+| `sync_report.txt` | Summary of synchronization results |
+| `clock_mapping.csv` | Monotonic-to-realtime clock samples |
+| `duration_result.json` | Recording duration information |
+
+The default matching tolerance is 100 ms unless overridden by the synchronizer configuration.
+
+A timestamp match indicates temporal proximity, not simultaneous hardware triggering or motion compensation.
+
+## 6. Recording Dataset Structure
+
+A recording session follows this general layout:
+
+```text
+recordings/
+└── session_YYYYMMDD_HHMMSS/
+    ├── camera/
+    │   ├── frame_000001.jpg
+    │   ├── frame_000002.jpg
+    │   └── manifest.csv
+    ├── lidar/
+    │   └── lidar/
+    │       ├── metadata.yaml
+    │       └── lidar_0.mcap
+    ├── timestamps/
+    │   ├── clock_mapping.csv
+    │   └── duration_result.json
+    ├── logs/
+    │   ├── camera.log
+    │   ├── clock.log
+    │   ├── lidar.log
+    │   └── duration_monitor.log
+    ├── lidar_index.csv
+    ├── camera_matches.csv
+    └── sync_report.txt
 ```
 
-For linting and type-checking tools:
+The exact contents depend on the recording and synchronization stages completed for that session.
 
-```bash
-.venv/bin/pip install -e '.[dev]'
-```
+Recording datasets are stored separately from the source repository.
 
-## Usage
+## 7. Image Sequence to Video
 
-The core is deliberately usable from byte buffers, a serial library, a replay
-file, or a test fixture.
+### `tools/compile_video.py`
 
-```python
-from oreva_lidar import PacketFramer, ScanAssembler
+Utility for converting a recorded sequence of camera images into a video file.
 
-framer = PacketFramer()
-assembler = ScanAssembler()
+This separates video encoding from live acquisition, avoiding the need to encode video while the camera is recording.
 
-# A caller that reads from serial would call feed() for every read chunk.
-batch = framer.feed(
-    chunk,
-    received_unix_ns=unix_ns,
-    received_mono_ns=mono_ns,
-)
+The resulting video is intended for offline visualization and analysis.
 
-for error in batch.errors:
-    print(f"LiDAR parse error at {error.stream_offset}: {error.reason}: {error.detail}")
+## 8. ROS 2 Visualization and Playback
 
-for packet in batch.packets:
-    scan = assembler.add(packet)
-    if scan is not None:
-        print(
-            scan.sequence,
-            len(scan.points),
-            scan.complete,
-            scan.end_reason,
-            scan.angular_coverage_deg,
-        )
+LiDAR data is recorded in ROS 2 bag format and can be replayed for offline visualization.
 
-final_scan = assembler.finish()
-```
+The development laptop uses a Docker-based ROS 2 Jazzy environment for tools such as RViz2.
 
-### Timestamp semantics
+The Raspberry Pi 5 runs ROS 2 Jazzy natively.
 
-The X2 packet format has no hardware timestamp. Both timestamps are host-side
-receive times:
+This separation allows sensor acquisition to run on the rover while visualization and offline analysis are performed on the laptop.
 
-- `received_unix_ns` is wall-clock time and is suitable for cross-session
-  correlation.
-- `received_mono_ns` is monotonic time and is used for scan duration and clock
-  regression checks.
+## 9. Existing LiDAR Core
 
-All packets completed by one `feed()` call share that call's timestamps. A
-caller that needs finer timing should feed smaller chunks. The assembler uses
-monotonic time for control decisions; wall-clock adjustments do not split a
-scan, but a wall-clock jump can make `start_unix_ns` and `end_unix_ns`
-non-monotonic in recorded data.
+The previous hardware-independent YDLIDAR X2 packet decoder implementation has been replaced in this directory by the current hardware acquisition and recording code.
 
-### Scan boundaries
-
-The X2 start packet is the primary revolution boundary. The assembler closes
-the current scan when it sees one and starts the next scan with that packet.
-
-If start packets are missing, the assembler falls back to an angle wrap: a
-packet whose start angle returns to the low degrees after the previous packet
-ended above 300 degrees. The fallback is disabled for scans that began with a
-start packet, because those scans already have a reliable boundary and the
-fallback could otherwise split a valid scan near zero degrees.
-
-Scans are also closed as incomplete when:
-
-- The point limit would be exceeded by the next packet.
-- The monotonic duration limit is reached.
-- The monotonic clock moves backwards.
-- End of stream is reached via `finish()`.
-
-`LidarScan.complete` is true only for `START_PACKET` and `ANGLE_WRAP` endings.
-It does not mean the scan has full 360-degree coverage; use
-`angular_coverage_deg` and point count for that.
-
-### Data retention
-
-Zero-distance samples (no return) and out-of-range samples are retained with
-their raw values. No filtering is applied in this module. This keeps the wire
-decoder honest and lets a later validation layer make explicit decisions.
-
-## ROS 2 integration
-
-The core never imports ROS. `to_laser_scan_frame()` performs the ROS-specific
-geometry and returns a plain `LaserScanFrame`, so it can be tested without
-`rclpy` and reused by a node, a recorder, or an offline tool.
-
-```python
-from oreva_lidar import to_laser_scan_frame
-
-frame = to_laser_scan_frame(
-    scan,
-    range_min_m=0.15,  # confirm against the X2 datasheet
-    range_max_m=8.0,   # confirm against the X2 datasheet
-    bin_count=720,     # 0.5-degree grid
-    frame_id="laser_link",
-)
-```
-
-Range limits are required arguments rather than hard-coded constants. The
-decoder intentionally retains every raw sample, so the caller must choose the
-limits that match the datasheet and the rover's safety envelope.
-
-### Field mapping
-
-| `sensor_msgs/LaserScan` | Source |
-| --- | --- |
-| `header.stamp` | `scan.start_unix_ns` |
-| `header.frame_id` | `frame_id` (default `laser_link`) |
-| `angle_min` / `angle_max` / `angle_increment` | uniform grid starting at 0 |
-| `time_increment` | `0.0` (the X2 has no per-ray timestamp) |
-| `scan_time` | `scan.duration_s` from the monotonic clock |
-| `range_min` / `range_max` | caller configuration, echoed in the frame |
-| `ranges` | one entry per bin; `inf` means no return |
-| `intensities` | empty (the X2 has no intensity channel) |
-
-### Angular grid and range semantics
-
-`angle_min` is 0 and angles advance toward `2 * pi`. The X2's zero reference is
-arbitrary with respect to the rover, so the mounting rotation belongs in URDF
-and TF, not in the conversion. In `laser_link`, angle 0 therefore means +x and
-90 degrees means +y, per REP 103.
-
-`LaserScan` requires a constant `angle_increment`, while X2 sample spacing is
-not perfectly uniform. Points are assigned to half-open bins
-`[i * increment, (i + 1) * increment)`; a point exactly on a boundary goes to
-the higher bin, and angles wrap exactly at 360 degrees. The default 720 bins
-give a 0.5-degree grid. Increasing `bin_count` preserves more angular detail at
-the cost of memory; decreasing it resamples more aggressively.
-
-When several points land in one bin, the **minimum** valid range is kept. This
-biases the scan toward nearby obstacles, which is the safer choice for
-navigation, and it is explicit rather than an undocumented average. Empty bins,
-zero-distance samples, and samples outside `[range_min_m, range_max_m]` become
-`inf` ("no return"), not `NaN` ("invalid measurement"). `LaserScanFrame`
-reports `points_used`, `points_no_return`, and `points_out_of_range` so callers
-can audit what happened.
-
-### Publisher sketch
-
-A node can publish the frame directly. The snippet below is illustrative and
-has **not** been executed in this environment because `rclpy` is not installed:
-
-```python
-import rclpy
-from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import LaserScan
-
-from oreva_lidar import to_laser_scan_frame
-
-
-class LaserScanPublisher(Node):
-    def __init__(self) -> None:
-        super().__init__("oreva_lidar")
-        self._publisher = self.create_publisher(
-            LaserScan, "scan", qos_profile_sensor_data
-        )
-
-    def publish_scan(self, scan) -> None:
-        frame = to_laser_scan_frame(
-            scan,
-            range_min_m=0.15,  # confirm against the X2 datasheet
-            range_max_m=8.0,   # confirm against the X2 datasheet
-        )
-        message = LaserScan()
-        message.header.stamp.sec, message.header.stamp.nanosec = divmod(
-            frame.stamp_unix_ns, 1_000_000_000
-        )
-        message.header.frame_id = frame.frame_id
-        message.angle_min = frame.angle_min_rad
-        message.angle_max = frame.angle_max_rad
-        message.angle_increment = frame.angle_increment_rad
-        message.time_increment = frame.time_increment_s
-        message.scan_time = frame.scan_time_s
-        message.range_min = frame.range_min_m
-        message.range_max = frame.range_max_m
-        message.ranges = list(frame.ranges_m)
-        self._publisher.publish(message)
-```
-
-`rclpy` must be imported by the node, never by `oreva_lidar`. Use
-`sensor_data` QoS for the scan topic, publish on `/scan`, and keep the node's
-`header.stamp` policy in one place: this conversion uses the scan's start time,
-which is the acquisition epoch available without sensor timestamps.
-
-## Testing
-
-Tests use only the Python standard library and synthetic packets. The manual's
-published start packet and angle-correction example are used as reference
-vectors. No test uses a physical LiDAR.
-
-```bash
-cd Code
-python3 -m venv .venv
-.venv/bin/pip install -e '.[dev]'
-.venv/bin/python -m unittest discover -s tests -t . -v
-.venv/bin/python -m compileall -q src tests
-.venv/bin/ruff check src tests
-.venv/bin/mypy src
-```
-
-If the package is not installed, the unit tests can also be run with:
-
-```bash
-PYTHONPATH=src python3 -m unittest discover -s tests -t . -v
-```
-
-The test suite covers normal decoding, chunk-boundary splits, garbage and
-power-on messages, false headers, checksum and framing failures, angle wrap,
-start-packet boundaries, incomplete scans, safety limits, clock regression,
-configuration errors, and the `LaserScan` grid conversion including bin
-boundaries, wrap-around, no-return handling, and range limits.
-
-## Assumptions and limitations
-
-- The implementation is specific to the X2 2-byte-sample protocol. It has not
-  been verified against a physical X2 in this repository.
-- Host receive timestamps are not sensor acquisition timestamps, and no motion
-  compensation is applied.
-- The angle-wrap fallback is a heuristic for captures without start packets.
-  A large data gap from a high angle to a low angle can look like a revolution
-  boundary.
-- Single-packet burst behaviour is bounded by the packet size: a scan can
-  exceed `max_points_per_scan` by at most one packet when the configured limit
-  is smaller than a packet.
-- Scan quality, distance filtering, health, logging, and the ROS 2 node are
-  deliberately deferred.
-- The `LaserScan` conversion resamples onto a uniform grid; it is not a
-  lossless representation of every X2 sample. The default 0.5-degree grid and
-  minimum-range aggregation are documented choices, not sensor specifications.
-- The ROS 2 publisher sketch in this README has not been executed here; no
-  ROS 2 installation is available in this environment.
-- Health and fault reporting, when added, must not be described as a verified
-  physical emergency stop.
-
-## Next integration steps
-
-1. Add scan validation and health monitoring.
-2. Add timestamped JSONL scan recording and replay.
-3. Add a thin serial source for live X2 data.
-4. Wrap `to_laser_scan_frame()` in a ROS 2 node that publishes validated scans
-   as `sensor_msgs/LaserScan` on `laser_link`, with diagnostics.
-5. Validate the protocol assumptions against a real X2 capture.
+The ROS 2 driver used for live hardware acquisition is a separate ROS package installed on the Raspberry Pi 5.
