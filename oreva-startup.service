@@ -1,0 +1,13 @@
+[Unit]
+Description=OREVA Startup Health Manager
+
+[Service]
+Type=simple
+User=oreva
+WorkingDirectory=/home/oreva
+ExecStart=/bin/bash -lc 'source /opt/ros/jazzy/setup.bash && source /home/oreva/oreva_ws/install/setup.bash && exec python3 /home/oreva/oreva_data/tools/oreva_startup.py'
+Restart=no
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target
