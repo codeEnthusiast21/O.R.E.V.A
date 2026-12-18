@@ -1,0 +1,8 @@
+../Core/Src/main.c:67:13:Motor_Set	5
+../Core/Src/main.c:91:5:main	5
+../Core/Src/main.c:153:6:SystemClock_Config	4
+../Core/Src/main.c:204:13:MX_TIM2_Init	6
+../Core/Src/main.c:263:13:MX_TIM3_Init	6
+../Core/Src/main.c:322:13:MX_GPIO_Init	1
+../Core/Src/main.c:355:6:MPU_Config	1
+../Core/Src/main.c:386:6:Error_Handler	1
