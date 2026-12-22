@@ -1,0 +1,10 @@
+../Core/Src/main.c:70:6:DWT_Delay_Init	4	static
+../Core/Src/main.c:79:6:delay_us	24	static
+../Core/Src/main.c:91:9:DHT22_WaitForState	24	static
+../Core/Src/main.c:112:9:DHT22_ReadBit	16	static
+../Core/Src/main.c:135:9:DHT22_Read	40	static
+../Core/Src/main.c:210:5:main	8	static
+../Core/Src/main.c:266:6:SystemClock_Config	120	static
+../Core/Src/main.c:317:13:MX_GPIO_Init	32	static
+../Core/Src/main.c:348:6:MPU_Config	24	static
+../Core/Src/main.c:379:6:Error_Handler	4	static,ignoring_inline_asm
